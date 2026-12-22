@@ -22,7 +22,8 @@ impl AppId {
 pub fn write_steam_appid(dir: &Path, app: AppId) -> Result<std::path::PathBuf> {
     fs::create_dir_all(dir).with_context(|| format!("no se pudo crear {}", dir.display()))?;
     let path = dir.join("steam_appid.txt");
-    fs::write(&path, app.value().to_string()).with_context(|| format!("no se pudo escribir {}", path.display()))?;
+    fs::write(&path, app.value().to_string())
+        .with_context(|| format!("no se pudo escribir {}", path.display()))?;
     Ok(path)
 }
 
@@ -32,7 +33,8 @@ pub fn read_steam_appid(dir: &Path) -> Result<Option<AppId>> {
     if !path.exists() {
         return Ok(None);
     }
-    let raw = fs::read_to_string(&path).with_context(|| format!("no se pudo leer {}", path.display()))?;
+    let raw =
+        fs::read_to_string(&path).with_context(|| format!("no se pudo leer {}", path.display()))?;
     let trimmed = raw.trim();
     let value: u32 = trimmed
         .parse()

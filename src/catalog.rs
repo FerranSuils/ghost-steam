@@ -55,10 +55,7 @@ pub fn parse_entry(raw: &str) -> Result<GameEntry> {
 
 /// Carga todas las entradas del catálogo embebidas en el binario.
 pub fn embedded_catalog() -> Result<Vec<GameEntry>> {
-    EMBEDDED_TOMLS
-        .iter()
-        .map(|raw| parse_entry(raw))
-        .collect()
+    EMBEDDED_TOMLS.iter().map(|raw| parse_entry(raw)).collect()
 }
 
 /// Busca un juego en el catálogo embebido por AppID numérico o por nombre
@@ -122,8 +119,29 @@ mod tests {
     }
 
     #[test]
+    fn imperivm_entry_has_real_download_url_and_sha256() {
+        let game = find_game("752580")
+            .unwrap()
+            .expect("Imperivm RTC HD (752580) debe estar en el catálogo");
+        // URL real: release v1.0.0 del repo público FerranSuils/ghost-steam.
+        assert!(
+            !game.is_placeholder_url(),
+            "la URL de descarga no debe ser un marcador TODO/example.invalid"
+        );
+        assert!(game.download_url.starts_with("https://"));
+        // SHA256 real del instalador (game.zip subido al release v1.0.0).
+        assert_eq!(
+            game.sha256, "bbea56c6e6049d4a2d9b9d79fc9e426a72fc21740562ba33e4c4010fd50c0210",
+            "el sha256 del catálogo debe coincidir con el del instalador publicado"
+        );
+        assert_eq!(game.resolved_installer_name(), "imperivm-rtc-hd-v1.0.zip");
+    }
+
+    #[test]
     fn find_game_by_appid_and_name() {
-        let by_id = find_game("752580").unwrap().expect("debe encontrar por appid");
+        let by_id = find_game("752580")
+            .unwrap()
+            .expect("debe encontrar por appid");
         assert_eq!(by_id.appid, 752580);
 
         let by_exact = find_game("imperivm rtc - hd edition \"great battles of rome\"")

@@ -11,9 +11,8 @@ const STORE_BASE: &str = "https://store.steampowered.com";
 
 /// Número de jugadores online actuales de un juego (API pública, sin key).
 pub async fn player_count(appid: u32) -> Result<u64> {
-    let url = format!(
-        "{STEAM_API_BASE}/ISteamUserStats/GetNumberOfCurrentPlayers/v1?appid={appid}"
-    );
+    let url =
+        format!("{STEAM_API_BASE}/ISteamUserStats/GetNumberOfCurrentPlayers/v1?appid={appid}");
     let client = http_client()?;
     let resp: SteamPlayersResponse = client
         .get(&url)
@@ -103,7 +102,11 @@ pub async fn a2s_info(addr: SocketAddr, query_timeout: Duration) -> Result<Serve
     let recv = timeout(query_timeout, socket.recv(&mut buf)).await;
     let n = match recv {
         Ok(r) => r.context("fallo recibiendo respuesta UDP")?,
-        Err(_) => return Err(anyhow!("timeout consultando {addr} (puerto query cerrado o firewall)")),
+        Err(_) => {
+            return Err(anyhow!(
+                "timeout consultando {addr} (puerto query cerrado o firewall)"
+            ))
+        }
     };
 
     parse_a2s_info(&buf[..n], addr)

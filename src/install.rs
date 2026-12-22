@@ -33,8 +33,6 @@ pub struct InstallOptions {
     pub skip_download: bool,
     /// Si es true, omite la subida por SSH/SCP.
     pub skip_upload: bool,
-    /// Si es true, genera también un stub vacío de `steam_api64`.
-    pub with_stub: bool,
 }
 
 impl InstallOptions {
@@ -50,7 +48,6 @@ impl InstallOptions {
             cache_dir: default_cache_dir(),
             skip_download: false,
             skip_upload: false,
-            with_stub: false,
         }
     }
 }
@@ -84,8 +81,8 @@ pub fn default_cache_dir() -> PathBuf {
 
 /// Calcula el digest SHA256 hexadecimal en minúsculas de un fichero local.
 pub fn sha256_file(path: &Path) -> Result<String> {
-    let mut file =
-        File::open(path).with_context(|| format!("no se pudo abrir {} para SHA256", path.display()))?;
+    let mut file = File::open(path)
+        .with_context(|| format!("no se pudo abrir {} para SHA256", path.display()))?;
     let mut hasher = Sha256::new();
     let mut buf = [0u8; 64 * 1024];
 
@@ -149,10 +146,19 @@ pub async fn download_file(url: &str, dest: &Path) -> Result<()> {
         .with_context(|| format!("error leyendo cuerpo de respuesta de {url}"))?;
 
     let tmp_path = dest.with_extension("part");
-    fs::write(&tmp_path, &bytes)
-        .with_context(|| format!("no se pudo escribir fichero temporal {}", tmp_path.display()))?;
-    fs::rename(&tmp_path, dest)
-        .with_context(|| format!("no se pudo mover {} a {}", tmp_path.display(), dest.display()))?;
+    fs::write(&tmp_path, &bytes).with_context(|| {
+        format!(
+            "no se pudo escribir fichero temporal {}",
+            tmp_path.display()
+        )
+    })?;
+    fs::rename(&tmp_path, dest).with_context(|| {
+        format!(
+            "no se pudo mover {} a {}",
+            tmp_path.display(),
+            dest.display()
+        )
+    })?;
 
     Ok(())
 }
@@ -207,7 +213,7 @@ pub fn upload_artifacts_via_ssh(host: &str, remote_dir: &str, files: &[PathBuf])
 /// Ejecuta el flujo completo de instalación para un juego del catálogo:
 /// (a) descarga el instalador si falta,
 /// (b) verifica su SHA256,
-/// (c) genera los artefactos de emulación (`steam_appid.txt`, `steam_emu.ini`, stub opcional),
+/// (c) genera los artefactos de emulación (`steam_appid.txt`, `steam_emu.ini`),
 /// (d) sube artefactos (e instalador) a la máquina Windows remota vía SSH/SCP.
 pub async fn install_game(game: &GameEntry, opts: &InstallOptions) -> Result<InstallReport> {
     let game_cache = opts.cache_dir.join(game.appid.to_string());
@@ -244,16 +250,13 @@ pub async fn install_game(game: &GameEntry, opts: &InstallOptions) -> Result<Ins
     let mut cfg = Config::new(game.appid);
     cfg.name = game.name.clone();
     cfg.game_dir = Some(artifacts_dir);
-    let artifacts = prepare_emulation(&cfg, opts.with_stub)?;
+    let artifacts = prepare_emulation(&cfg)?;
 
     let mut to_upload = Vec::new();
     if let Some(ref p) = artifacts.steam_appid_txt {
         to_upload.push(p.clone());
     }
     if let Some(ref p) = artifacts.config_ini {
-        to_upload.push(p.clone());
-    }
-    if let Some(ref p) = artifacts.steam_api_stub {
         to_upload.push(p.clone());
     }
     if let Some(ref p) = installer_path {

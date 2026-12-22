@@ -23,7 +23,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Prepara los artefactos de emulación (steam_appid.txt, steam_emu.ini, stub)
+    /// Prepara los artefactos de emulación (steam_appid.txt, steam_emu.ini)
     Emu {
         /// AppID del juego
         appid: u32,
@@ -33,9 +33,6 @@ enum Command {
         /// Carpeta del juego donde escribir los artefactos
         #[arg(long)]
         game_dir: Option<PathBuf>,
-        /// Escribe también un stub steam_api vacío
-        #[arg(long)]
-        with_stub: bool,
     },
     /// Jugadores online actuales de un juego (API pública de Steam)
     Players { appid: u32 },
@@ -73,9 +70,6 @@ enum Command {
         /// Omite la subida por SSH/SCP (útil para probar en local)
         #[arg(long)]
         skip_upload: bool,
-        /// Incluye un stub steam_api64 vacío entre los artefactos
-        #[arg(long)]
-        with_stub: bool,
     },
 }
 
@@ -87,12 +81,11 @@ async fn main() -> Result<()> {
             appid,
             name,
             game_dir,
-            with_stub,
         } => {
             let mut cfg = Config::new(appid);
             cfg.name = name;
             cfg.game_dir = game_dir;
-            let report = prepare_emulation(&cfg, with_stub)?;
+            let report = prepare_emulation(&cfg)?;
             println!("Artefactos de emulación preparados para appid {appid}:");
             match report.config_ini {
                 Some(p) => println!("  config:   {}", p.display()),
@@ -101,10 +94,6 @@ async fn main() -> Result<()> {
             match report.steam_appid_txt {
                 Some(p) => println!("  appid:    {}", p.display()),
                 None => println!("  appid:    (sin carpeta de juego, no escrito)"),
-            }
-            match report.steam_api_stub {
-                Some(p) => println!("  stub:     {}", p.display()),
-                None => println!("  stub:     (no solicitado)"),
             }
         }
         Command::Players { appid } => {
@@ -146,9 +135,9 @@ async fn main() -> Result<()> {
             address,
             timeout_secs,
         } => {
-            let addr: SocketAddr = address
-                .parse()
-                .map_err(|_| anyhow!("dirección inválida: {address} (formato esperado ip:puerto)"))?;
+            let addr: SocketAddr = address.parse().map_err(|_| {
+                anyhow!("dirección inválida: {address} (formato esperado ip:puerto)")
+            })?;
             match a2s_info(addr, Duration::from_secs(timeout_secs)).await {
                 Ok(s) => println!(
                     "{} | {} | {} | jugadores {}/{} (bots {}) | mapa {} | appid {} | vac {}",
@@ -179,7 +168,6 @@ async fn main() -> Result<()> {
             cache_dir,
             skip_download,
             skip_upload,
-            with_stub,
         } => {
             let entry = find_game(&game)?
                 .ok_or_else(|| anyhow!("no se encontró '{game}' en el catálogo embebido"))?;
@@ -193,7 +181,6 @@ async fn main() -> Result<()> {
             }
             opts.skip_download = skip_download;
             opts.skip_upload = skip_upload;
-            opts.with_stub = with_stub;
 
             let report = install_game(&entry, &opts).await?;
             println!(
@@ -209,9 +196,6 @@ async fn main() -> Result<()> {
             }
             if let Some(p) = report.artifacts.config_ini {
                 println!("  config:     {}", p.display());
-            }
-            if let Some(p) = report.artifacts.steam_api_stub {
-                println!("  stub:       {}", p.display());
             }
             if opts.skip_upload {
                 println!("  subida SSH: (omitida con --skip-upload)");

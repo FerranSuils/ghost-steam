@@ -55,13 +55,11 @@ impl Config {
 
     /// Escribe la configuración en `<game_dir>/steam_emu.ini`.
     pub fn write_ini(&self) -> Result<PathBuf> {
-        let dir = self
-            .game_dir
-            .clone()
-            .unwrap_or_else(|| PathBuf::from("."));
+        let dir = self.game_dir.clone().unwrap_or_else(|| PathBuf::from("."));
         fs::create_dir_all(&dir).with_context(|| format!("no se pudo crear {}", dir.display()))?;
         let path = dir.join("steam_emu.ini");
-        fs::write(&path, self.to_ini()).with_context(|| format!("no se pudo escribir {}", path.display()))?;
+        fs::write(&path, self.to_ini())
+            .with_context(|| format!("no se pudo escribir {}", path.display()))?;
         Ok(path)
     }
 }

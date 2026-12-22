@@ -1,8 +1,9 @@
-# Catálogo embebido de juegos para ghost-steam.
-# TODO: reemplazar `download_url` y `sha256` con la URL real del instalador y su
-# hash SHA256 verificado antes de ejecutar una instalación completa sin --skip-download.
+# Entrada del catálogo embebido de ghost-steam.
+# AppID real de Steam: Imperivm RTC - HD Edition "Great Battles of Rome" = 752580.
+# `download_url` apunta al release v1.0.0 del repo público FerranSuils/ghost-steam,
+# que contiene el instalador/zip del juego (game.zip) con su SHA256 verificado.
 appid = 752580
 name = "Imperivm RTC - HD Edition \"Great Battles of Rome\""
-download_url = "https://example.invalid/TODO-imperivm-rtc-hd-setup.exe"
-sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
-installer_name = "imperivm-rtc-hd-setup.exe"
+download_url = "https://github.com/FerranSuils/ghost-steam/releases/download/v1.0.0/imperivm-rtc-hd-v1.0.zip"
+sha256 = "bbea56c6e6049d4a2d9b9d79fc9e426a72fc21740562ba33e4c4010fd50c0210"
+installer_name = "imperivm-rtc-hd-v1.0.zip"
