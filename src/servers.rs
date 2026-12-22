@@ -46,7 +46,7 @@ pub async fn product_info(appid: u32) -> Result<serde_json::Value> {
 
 fn http_client() -> Result<reqwest::Client> {
     reqwest::Client::builder()
-        .user_agent("pirate-steam/0.1")
+        .user_agent("ghost-steam/0.1")
         .timeout(Duration::from_secs(15))
         .build()
         .context("no se pudo crear el cliente HTTP")

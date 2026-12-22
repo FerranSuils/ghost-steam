@@ -1,5 +1,5 @@
 [package]
-name = "pirate-steam"
+name = "ghost-steam"
 version = "0.1.0"
 edition = "2021"
 description = "Emula la presencia de Steam para juegos y consulta/detecta servidores de Steam"

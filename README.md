@@ -1,4 +1,4 @@
-# pirate-steam
+# ghost-steam
 
 Utilidades en Rust para juegos "piratas" (sin Steam): **emulación de Steam** en el
 directorio del juego y **detección/consulta de servidores**.

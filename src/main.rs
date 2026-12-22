@@ -5,13 +5,13 @@ use std::time::Duration;
 use anyhow::{anyhow, Result};
 use clap::{Parser, Subcommand};
 
-use pirate_steam::{
+use ghost_steam::{
     a2s_info, detect_appid_in, prepare_emulation, product_info, player_count, AppId, Config,
 };
 
 #[derive(Parser)]
 #[command(
-    name = "pirate-steam",
+    name = "ghost-steam",
     version,
     about = "Emulación de Steam + detección/consulta de servidores para juegos"
 )]
