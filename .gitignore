@@ -1,0 +1,14 @@
+# Rust
+/target/
+**/*.rs.bk
+Cargo.lock.bak
+
+# Generated emu artifacts (no subir al repo)
+*.emu.ini
+steam_appid.txt
+*.generated.*
+
+# Editor/OS
+.DS_Store
+.idea/
+.vscode/
