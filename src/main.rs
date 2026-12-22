@@ -6,7 +6,8 @@ use anyhow::{anyhow, Result};
 use clap::{Parser, Subcommand};
 
 use ghost_steam::{
-    a2s_info, detect_appid_in, prepare_emulation, product_info, player_count, AppId, Config,
+    a2s_info, detect_appid_in, find_game, install_game, player_count, prepare_emulation,
+    product_info, AppId, Config, InstallOptions, DEFAULT_SSH_HOST,
 };
 
 #[derive(Parser)]
@@ -52,6 +53,29 @@ enum Command {
     Detect {
         /// Carpeta del juego
         dir: PathBuf,
+    },
+    /// Instala un juego del catálogo en un equipo Windows remoto vía SSH
+    Install {
+        /// AppID o nombre del juego en el catálogo (p. ej. 752580 o "Imperivm")
+        game: String,
+        /// Alias SSH o destino usuario@host (por defecto: torre, ferri@192.168.1.17)
+        #[arg(long, default_value = DEFAULT_SSH_HOST)]
+        host: String,
+        /// Carpeta remota en Windows donde subir instalador y artefactos
+        #[arg(long)]
+        remote_dir: Option<String>,
+        /// Carpeta local de caché para descargas y artefactos temporales
+        #[arg(long)]
+        cache_dir: Option<PathBuf>,
+        /// Omite la descarga y verificación del instalador; solo genera/sube artefactos
+        #[arg(long)]
+        skip_download: bool,
+        /// Omite la subida por SSH/SCP (útil para probar en local)
+        #[arg(long)]
+        skip_upload: bool,
+        /// Incluye un stub steam_api64 vacío entre los artefactos
+        #[arg(long)]
+        with_stub: bool,
     },
 }
 
@@ -148,6 +172,58 @@ async fn main() -> Result<()> {
                 dir.display()
             ),
         },
+        Command::Install {
+            game,
+            host,
+            remote_dir,
+            cache_dir,
+            skip_download,
+            skip_upload,
+            with_stub,
+        } => {
+            let entry = find_game(&game)?
+                .ok_or_else(|| anyhow!("no se encontró '{game}' en el catálogo embebido"))?;
+            let mut opts = InstallOptions::for_game(&entry);
+            opts.ssh_host = host;
+            if let Some(dir) = remote_dir {
+                opts.remote_dir = dir;
+            }
+            if let Some(dir) = cache_dir {
+                opts.cache_dir = dir;
+            }
+            opts.skip_download = skip_download;
+            opts.skip_upload = skip_upload;
+            opts.with_stub = with_stub;
+
+            let report = install_game(&entry, &opts).await?;
+            println!(
+                "Instalación preparada para {} (appid {}):",
+                report.game.name, report.game.appid
+            );
+            match report.installer_path {
+                Some(p) => println!("  instalador: {}", p.display()),
+                None => println!("  instalador: (omitido con --skip-download)"),
+            }
+            if let Some(p) = report.artifacts.steam_appid_txt {
+                println!("  appid:      {}", p.display());
+            }
+            if let Some(p) = report.artifacts.config_ini {
+                println!("  config:     {}", p.display());
+            }
+            if let Some(p) = report.artifacts.steam_api_stub {
+                println!("  stub:       {}", p.display());
+            }
+            if opts.skip_upload {
+                println!("  subida SSH: (omitida con --skip-upload)");
+            } else {
+                println!(
+                    "  subida SSH: {} fichero(s) -> {}:{}",
+                    report.uploaded_files.len(),
+                    report.ssh_host,
+                    report.remote_dir
+                );
+            }
+        }
     }
     Ok(())
 }
