@@ -58,6 +58,9 @@ enum Command {
         /// Alias SSH o destino usuario@host (por defecto: torre, ferri@192.168.1.17)
         #[arg(long, default_value = DEFAULT_SSH_HOST)]
         host: String,
+        /// No pedir confirmación (para automatización/CI)
+        #[arg(long)]
+        yes: bool,
         /// Carpeta remota en Windows donde subir instalador y artefactos
         #[arg(long)]
         remote_dir: Option<String>,
@@ -164,6 +167,7 @@ async fn main() -> Result<()> {
         Command::Install {
             game,
             host,
+            yes,
             remote_dir,
             cache_dir,
             skip_download,
@@ -171,6 +175,12 @@ async fn main() -> Result<()> {
         } => {
             let entry = find_game(&game)?
                 .ok_or_else(|| anyhow!("no se encontró '{game}' en el catálogo embebido"))?;
+            if !yes {
+                println!(
+                    "Se instalará '{}' (appid {}) en {}:{}. Pulsa Ctrl-C si no es lo que querías...",
+                    entry.name, entry.appid, host, "remoto"
+                );
+            }
             let mut opts = InstallOptions::for_game(&entry);
             opts.ssh_host = host;
             if let Some(dir) = remote_dir {
