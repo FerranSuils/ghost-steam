@@ -43,7 +43,7 @@ pub async fn product_info(appid: u32) -> Result<serde_json::Value> {
     Ok(value)
 }
 
-fn http_client() -> Result<reqwest::Client> {
+pub(crate) fn http_client() -> Result<reqwest::Client> {
     reqwest::Client::builder()
         .user_agent("ghost-steam/0.1")
         .timeout(Duration::from_secs(15))

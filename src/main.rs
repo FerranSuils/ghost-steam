@@ -6,8 +6,9 @@ use anyhow::{anyhow, Result};
 use clap::{Parser, Subcommand};
 
 use ghost_steam::{
-    a2s_info, detect_appid_in, find_game, install_game, player_count, prepare_emulation,
-    product_info, AppId, Config, InstallOptions, DEFAULT_SSH_HOST,
+    a2s_info, detect_appid_in, find_game, install_game, install_redirect, player_count,
+    prepare_emulation, product_info, run_proxy, AppId, Config, InstallOptions, DEFAULT_BIND,
+    DEFAULT_SSH_HOST, DEFAULT_UPSTREAM,
 };
 
 #[derive(Parser)]
@@ -74,6 +75,20 @@ enum Command {
         #[arg(long)]
         skip_upload: bool,
     },
+    /// Arranca el proxy de verificación de licencias de Steam
+    Proxy {
+        /// AppIDs a los que conceder licencia (repetible, p. ej. --grant 752580)
+        #[arg(long = "grant")]
+        grant: Vec<u32>,
+        /// Upstream al que reenviar el resto de peticiones
+        #[arg(long, default_value = DEFAULT_UPSTREAM)]
+        upstream: String,
+        /// Dirección de escucha del proxy
+        #[arg(long, default_value = DEFAULT_BIND)]
+        bind: String,
+    },
+    /// Instala la entrada de hosts para que api.steampowered.com apunte al proxy
+    Redirect,
 }
 
 #[tokio::main]
@@ -217,6 +232,16 @@ async fn main() -> Result<()> {
                     report.remote_dir
                 );
             }
+        }
+        Command::Proxy {
+            grant,
+            upstream,
+            bind,
+        } => {
+            run_proxy(grant, upstream, &bind).await?;
+        }
+        Command::Redirect => {
+            install_redirect(DEFAULT_BIND)?;
         }
     }
     Ok(())
