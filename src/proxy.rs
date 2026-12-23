@@ -7,18 +7,22 @@
 //! (Imperivm RTC – HD) se reescribe al AppID legítimo `270070` para que la
 //! verificación de licencia del juego devuelva propiedad.
 
+use std::fs;
+use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::sync::Arc;
 
-use anyhow::{Context, Result};
+use crate::servers;
+use anyhow::{bail, Context, Result};
 use axum::body::Body;
 use axum::extract::{Query, State};
 use axum::http::{header, StatusCode};
 use axum::response::Response;
 use axum::Router;
+use axum_server::tls_rustls::RustlsConfig;
 use serde_json::json;
-use tokio::sync::RwLock;
-
-use crate::servers::http_client;
+use tokio::net::TcpListener;
+use tokio::sync::{OnceCell, RwLock};
 
 /// AppID de Imperivm RTC – HD Edition que se redirige al AppID legítimo.
 pub const IMPERIVM_APPID: u32 = 752580;
@@ -28,6 +32,169 @@ pub const IMPERIVM_LEGIT_APPID: u32 = 270070;
 pub const DEFAULT_BIND: &str = "127.0.0.1:8667";
 /// Upstream por defecto: la API pública de Steam.
 pub const DEFAULT_UPSTREAM: &str = "https://api.steampowered.com";
+/// Host que el proxy sirve con TLS (debe coincidir con la entrada del hosts).
+const TLS_HOST: &str = "api.steampowered.com";
+/// Host DNS público de Cloudflare para resolver el upstream vía DoH.
+const DOH_RESOLVER: &str = "https://cloudflare-dns.com/dns-query";
+
+/// Escribe un error (con su cadena completa de causas) en un log junto al
+/// ejecutable, para poder depurar fallos del proxy corriendo como SYSTEM.
+fn log_err(context: &str, err: &anyhow::Error) {
+    let mut chain = format!("{context}: {err}");
+    let mut source = err.source();
+    let mut depth = 0;
+    while let Some(s) = source {
+        if depth >= 8 {
+            break;
+        }
+        chain.push_str(&format!(" | caused by: {s}"));
+        source = s.source();
+        depth += 1;
+    }
+    let path = tls_cache_dir().join("ghost-steam.log");
+    use std::io::Write;
+    if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(&path) {
+        let _ = writeln!(f, "[{}] {chain}", chrono_now());
+    }
+}
+
+/// Marca de tiempo HH:MM:SS local (evita dependencia extra de chrono).
+fn chrono_now() -> String {
+    match std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
+        Ok(d) => {
+            let secs = d.as_secs();
+            let h = (secs / 3600) % 24;
+            let m = (secs / 60) % 60;
+            let s = secs % 60;
+            format!("{h:02}:{m:02}:{s:02} UTC")
+        }
+        Err(_) => "??:??:??".to_string(),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// TLS: certificado autofirmado, confianza de root y resolución DoH del upstream
+// ---------------------------------------------------------------------------
+
+/// Directorio donde el binario cachea su certificado TLS: junto al ejecutable
+/// (o en `target/` cuando se corre con `cargo run`).
+fn tls_cache_dir() -> PathBuf {
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()));
+    match exe_dir {
+        Some(d) => d,
+        None => PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target"),
+    }
+}
+
+/// Devuelve la ruta del certificado del proxy (se cachea en disco).
+fn tls_cert_path() -> PathBuf {
+    tls_cache_dir().join("ghost-steam-tls.pem")
+}
+
+/// Devuelve la ruta de la clave privada del proxy (se cachea en disco).
+fn tls_key_path() -> PathBuf {
+    tls_cache_dir().join("ghost-steam-tls-key.pem")
+}
+
+/// Genera (si falta) y carga un certificado autofirmado para `TLS_HOST`.
+async fn ensure_tls_config() -> Result<RustlsConfig> {
+    let pem_path = tls_cert_path();
+    let key_path = tls_key_path();
+    if !pem_path.exists() || !key_path.exists() {
+        let cert = rcgen::generate_simple_self_signed(vec![TLS_HOST.to_string()])
+            .context("generar certificado autofirmado")?;
+        fs::write(&pem_path, cert.cert.pem())
+            .with_context(|| format!("escribir certificado {}", pem_path.display()))?;
+        fs::write(&key_path, cert.key_pair.serialize_pem())
+            .with_context(|| format!("escribir clave {}", key_path.display()))?;
+    }
+    RustlsConfig::from_pem_file(&pem_path, &key_path)
+        .await
+        .with_context(|| format!("cargar certificado {}", pem_path.display()))
+}
+
+/// Importa el certificado como raíz de confianza (Windows: `certutil`).
+/// En Windows se requiere elevación; en Unix el sistema ya confía por ruta.
+#[allow(dead_code)]
+fn trust_cert() -> Result<()> {
+    if cfg!(windows) {
+        let pem = tls_cert_path();
+        if !pem.exists() {
+            bail!("certificado ausente: {}", pem.display());
+        }
+        let status = std::process::Command::new("certutil")
+            .args(["-addstore", "-f", "Root"])
+            .arg(&pem)
+            .status()
+            .context("ejecutar certutil (¿falta elevación?)")?;
+        if !status.success() {
+            bail!("certutil -addstore Root falló ({})", pem.display());
+        }
+    }
+    Ok(())
+}
+
+/// Resuelve el upstream vía DoH (Cloudflare) y cachea la IP, para que el
+/// forward no vuelva al propio proxy (hosts apunta api.steampowered.com a
+/// 127.0.0.1) ni dependa de que el DNS del sistema conozca el certificado.
+static UPSTREAM_IP: OnceCell<Option<String>> = OnceCell::const_new();
+
+async fn upstream_ip(upstream: &str) -> Option<String> {
+    let ip = UPSTREAM_IP
+        .get_or_init(|| async {
+            let host = upstream
+                .trim_start_matches("https://")
+                .trim_start_matches("http://")
+                .trim_end_matches('/');
+            let client = match reqwest::Client::builder().use_rustls_tls().build() {
+                Ok(c) => c,
+                Err(e) => {
+                    log_err(
+                        "upstream_ip: construir cliente DoH falló",
+                        &anyhow::Error::new(e),
+                    );
+                    return None;
+                }
+            };
+            let resp = match client
+                .get(format!("{DOH_RESOLVER}?name={host}&type=A"))
+                .header(header::ACCEPT, "application/dns-json")
+                .send()
+                .await
+            {
+                Ok(r) => r,
+                Err(e) => {
+                    log_err(
+                        &format!("upstream_ip: DoH {DOH_RESOLVER} para '{host}' falló"),
+                        &anyhow::Error::new(e).context("enviar consulta DoH"),
+                    );
+                    return None;
+                }
+            };
+            match resp.json::<serde_json::Value>().await {
+                Ok(body) => {
+                    let ip = body["Answer"]
+                        .as_array()?
+                        .iter()
+                        .find_map(|a| a["data"].as_str())?
+                        .to_string();
+                    Some(ip)
+                }
+                Err(e) => {
+                    log_err(
+                        &format!("upstream_ip: parsear JSON de DoH para '{host}' falló"),
+                        &anyhow::Error::new(e).context("parsear respuesta DoH"),
+                    );
+                    None
+                }
+            }
+        })
+        .await;
+    ip
+        .clone()
+}
 
 /// Estado compartido del proxy: AppIDs "propuestos" y base del upstream.
 #[derive(Clone)]
@@ -36,6 +203,17 @@ struct ProxyState {
     granted: Arc<RwLock<std::collections::HashSet<u32>>>,
     /// Upstream al que se reenvía el resto de peticiones.
     upstream: String,
+}
+
+impl ProxyState {
+    /// Host del upstream sin esquema, para el `resolve()` del cliente.
+    fn upstream_host(&self) -> String {
+        self.upstream
+            .trim_start_matches("https://")
+            .trim_start_matches("http://")
+            .trim_end_matches('/')
+            .to_string()
+    }
 }
 
 /// AppIDs reenviados al upstream: `752580 -> 270070`.
@@ -112,9 +290,12 @@ async fn forward(
         .map(|(k, v)| (k.clone(), redirect_query_value(k, v)))
         .collect();
     let url = format!("{}{}{}", state.upstream, path, query_string(&query));
-    let client = match http_client() {
-        Ok(c) => c,
+    // Resolvemos la IP real del upstream vía DoH para no entrar en bucle por
+    // la entrada del hosts (127.0.0.1 api.steampowered.com).
+    let client_builder = match servers::http_client_builder() {
+        Ok(b) => b,
         Err(e) => {
+            log_err("forward: http_client_builder falló", &e);
             let body = axum::body::Body::from(
                 json!({"error": format!("no se pudo crear el cliente HTTP: {e}")}).to_string(),
             );
@@ -123,6 +304,47 @@ async fn forward(
                 .header(header::CONTENT_TYPE, "application/json")
                 .body(body)
                 .expect("respuesta válida");
+        }
+    };
+    let client = match upstream_ip(&state.upstream).await {
+        Some(ip) => {
+            let host = state.upstream_host();
+            // La IP viene sin puerto (DoH "A"), así que la parseamos como
+            // IpAddr y añadimos el puerto 443 nosotros.
+            match ip.parse::<std::net::IpAddr>() {
+                Ok(ip_addr) => match client_builder
+                    .resolve(&host, SocketAddr::from((ip_addr, 443)))
+                    .build()
+                {
+                    Ok(c) => c,
+                    Err(e) => {
+                        log_err(
+                            &format!("forward: resolve({host}, {ip_addr}) falló"),
+                            &anyhow::Error::new(e).context("construir cliente con IP resuelta"),
+                        );
+                        servers::http_client()
+                            .unwrap_or_else(|e2| unreachable!("http_client: {e2}"))
+                    }
+                },
+                Err(e) => {
+                    log_err(
+                        &format!("forward: parse de IP '{ip}' falló"),
+                        &anyhow::Error::new(e).context("parsear IpAddr"),
+                    );
+                    servers::http_client()
+                        .unwrap_or_else(|e2| unreachable!("http_client: {e2}"))
+                }
+            }
+        }
+        None => {
+            log_err(
+                "forward: DoH no devolvió IP del upstream",
+                &anyhow::anyhow!(
+                    "upstream_ip('{}') devolvió None (¿DoH inalcanzable?)",
+                    state.upstream
+                ),
+            );
+            servers::http_client().unwrap_or_else(|e| unreachable!("http_client: {e}"))
         }
     };
     match client.get(&url).send().await {
@@ -138,6 +360,10 @@ async fn forward(
                         .expect("respuesta válida")
                 }
                 _ => {
+                    log_err(
+                        &format!("forward: {url} devolvió {status}"),
+                        &anyhow::anyhow!("respuesta no-2xx del upstream"),
+                    );
                     let body = axum::body::Body::from(
                         json!({"error": format!("upstream devolvió {status}")}).to_string(),
                     );
@@ -150,9 +376,12 @@ async fn forward(
             }
         }
         Err(e) => {
-            let body = axum::body::Body::from(
-                json!({"error": format!("fallo conectando al upstream: {e}")}).to_string(),
+            let msg = format!("fallo conectando al upstream: {e}");
+            log_err(
+                &format!("forward: envío a {url} falló"),
+                &anyhow::Error::new(e),
             );
+            let body = axum::body::Body::from(json!({"error": msg}).to_string());
             Response::builder()
                 .status(StatusCode::BAD_GATEWAY)
                 .header(header::CONTENT_TYPE, "application/json")
@@ -216,9 +445,13 @@ pub fn build_router(granted: Vec<u32>, upstream: String) -> Router {
 }
 
 /// Arranca el proxy de licencias hasta que se reciba Ctrl-C.
-pub async fn run_proxy(granted: Vec<u32>, upstream: String, bind: &str) -> Result<()> {
+///
+/// Con `tls = true` sirve además HTTPS en el puerto 443 (requiere elevación
+/// para importar el certificado como raíz de confianza y para escribir el
+/// hosts); en ese caso `bind` debe ser la dirección HTTP plana.
+pub async fn run_proxy(granted: Vec<u32>, upstream: String, bind: &str, tls: bool) -> Result<()> {
     let app = build_router(granted.clone(), upstream.clone());
-    let listener = tokio::net::TcpListener::bind(bind)
+    let listener = TcpListener::bind(bind)
         .await
         .with_context(|| format!("no se pudo escuchar en {bind}"))?;
     println!("Proxy de licencias escuchando en http://{bind}");
@@ -235,6 +468,32 @@ pub async fn run_proxy(granted: Vec<u32>, upstream: String, bind: &str) -> Resul
         }
     );
     println!("Redirección: appid {IMPERIVM_APPID} -> {IMPERIVM_LEGIT_APPID}");
+
+    if tls {
+        // Feature unification may enable BOTH crypto providers (aws-lc-rs via
+        // axum-server, ring via our direct dep); install ring explicitly so
+        // rustls never has to guess.
+        rustls::crypto::aws_lc_rs::default_provider()
+            .install_default()
+            .map_err(|e| anyhow::anyhow!("crypto provider install failed: {e:?}"))?;
+        // El listener TLS escucha siempre en 443: la entrada de hosts apunta
+        // api.steampowered.com a 127.0.0.1 y Steam llama por https (puerto 443).
+        let tls_addr: SocketAddr = "127.0.0.1:443".parse()?;
+        let config = ensure_tls_config().await?;
+        let tls_app = app.clone();
+        let _tls_handle = tokio::spawn(async move {
+            if let Err(e) = axum_server::bind_rustls(tls_addr, config)
+                .serve(tls_app.into_make_service())
+                .await
+            {
+                eprintln!("Servidor TLS terminó con error: {e}");
+            }
+            Ok::<(), anyhow::Error>(())
+        });
+        println!("Proxy TLS escuchando en https://{TLS_HOST} (443)");
+        let _ = trust_cert();
+    }
+
     axum::serve(listener, app)
         .await
         .context("el servidor proxy terminó con error")?;

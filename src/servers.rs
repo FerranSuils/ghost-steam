@@ -44,11 +44,16 @@ pub async fn product_info(appid: u32) -> Result<serde_json::Value> {
 }
 
 pub(crate) fn http_client() -> Result<reqwest::Client> {
-    reqwest::Client::builder()
-        .user_agent("ghost-steam/0.1")
-        .timeout(Duration::from_secs(15))
+    http_client_builder()?
         .build()
         .context("no se pudo crear el cliente HTTP")
+}
+
+/// Builder del cliente HTTP con las opciones comunes (user-agent y timeout).
+pub(crate) fn http_client_builder() -> Result<reqwest::ClientBuilder> {
+    Ok(reqwest::Client::builder()
+        .user_agent("ghost-steam/0.1")
+        .timeout(Duration::from_secs(15)))
 }
 
 /// AppID por defecto del catálogo (Imperivm RTC HD).

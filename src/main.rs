@@ -86,6 +86,10 @@ enum Command {
         /// Dirección de escucha del proxy
         #[arg(long, default_value = DEFAULT_BIND)]
         bind: String,
+        /// Sirve además HTTPS en 443 con certificado autofirmado (requiere admin
+        /// para importar la raíz de confianza y escribir el hosts)
+        #[arg(long)]
+        tls: bool,
     },
     /// Instala la entrada de hosts para que api.steampowered.com apunte al proxy
     Redirect,
@@ -237,8 +241,9 @@ async fn main() -> Result<()> {
             grant,
             upstream,
             bind,
+            tls,
         } => {
-            run_proxy(grant, upstream, &bind).await?;
+            run_proxy(grant, upstream, &bind, tls).await?;
         }
         Command::Redirect => {
             install_redirect(DEFAULT_BIND)?;
